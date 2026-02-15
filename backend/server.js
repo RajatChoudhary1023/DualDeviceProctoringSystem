@@ -85,7 +85,24 @@ wss.on("connection", (ws) => {
         );
       }
     }
+    if (data.type === "HAND_VIOLATION") {
+      const { sessionId } = data;
 
+      if (sessions[sessionId] && sessions[sessionId].laptop) {
+        sessions[sessionId].laptop.send(
+          JSON.stringify({ type: "HAND_VIOLATION" })
+        );
+      }
+    }
+    if (data.type === "PHONE_DETECTED") {
+      const { sessionId } = data;
+
+      if (sessions[sessionId] && sessions[sessionId].laptop) {
+        sessions[sessionId].laptop.send(
+          JSON.stringify({ type: "PHONE_DETECTED" })
+        );
+      }
+    }
   });
 
   // 🔥 HANDLE DISCONNECT

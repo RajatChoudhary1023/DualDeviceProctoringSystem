@@ -2,7 +2,7 @@ import QRCode from "react-qr-code";
 import { FaCheckCircle } from "react-icons/fa";
 import { useEffect,useState } from "react";
 
-const BaseURL="fa28-2401-4900-8924-2f86-d942-e0e3-c600-9d3a.ngrok-free.app";
+const BaseURL="855a-2401-4900-8858-e159-f1e6-fd42-375-d420.ngrok-free.app";
 
 const instructions = [
   "Scan the QR code using your mobile phone.",
@@ -67,8 +67,17 @@ useEffect(() => {
       onComplete(false);
     } 
     if (data.type === "FRAME_VIOLATION") {
-      alert("Mobile framing violation detected!");
+      // alert("Mobile framing violation detected!");
+      console.log("Mobile framing violation detected!")
     }
+    if (data.type === "HAND_VIOLATION") {
+      // alert("Hands not visible on mobile camera!");
+      console.log("Hands not visible on mobile camera!")
+    }
+    if (data.type === "PHONE_DETECTED") {
+      alert("Second phone detected near laptop!");
+    }
+
 
   };
 

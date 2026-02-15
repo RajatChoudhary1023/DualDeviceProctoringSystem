@@ -53,6 +53,19 @@
   box-sizing: border-box;
 }
 
+#violationMessage {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(239, 68, 68, 0.9);
+  color: white;
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 0.85rem;
+  display: none;
+}
+
   </style>
 </head>
 <body>
@@ -65,144 +78,298 @@
     <video id="cameraFeed" autoplay playsinline></video>
 
     <div id="frameOverlay"></div>
+    <div id="violationMessage"></div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/face_detection.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.10.0"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
 
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const statusEl = document.getElementById("status");
+    const headingEl = document.querySelector("h2");
+    const videoEl = document.getElementById("cameraFeed");
+    const rotateMsgEl = document.getElementById("rotateMsg");
+    const overlay = document.getElementById("frameOverlay");
 
-  <script>
-    document.addEventListener("DOMContentLoaded", () => {
-        const statusEl = document.getElementById("status");
-        const headingEl = document.querySelector("h2");
-        const videoEl = document.getElementById("cameraFeed");
-        const rotateMsgEl = document.getElementById("rotateMsg");
+    // ---------------------------
+    // Mobile Detection
+    // ---------------------------
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    if (!isMobile) {
+        headingEl.innerText = "Mobile Device Required";
+        statusEl.innerText = "Please open this link on a mobile phone to continue.";
+        videoEl.style.display = "none";
+        rotateMsgEl.style.display = "none";
+        return;
+    }
 
-        // Mobile detection
-        const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-        if (!isMobile) {
-            headingEl.innerText = "Mobile Device Required";
-            statusEl.innerText = "Please open this link on a mobile phone to continue.";
-            videoEl.style.display = "none";
-            rotateMsgEl.style.display = "none";
-            return;
+    // ---------------------------
+    // WebSocket Setup
+    // ---------------------------
+    const pathParts = window.location.pathname.split("/");
+    const sessionId = pathParts[pathParts.length - 1];
+    const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = wsProtocol + "//" + window.location.host;
+
+    statusEl.innerText = "Connecting to secure session...";
+    const socket = new WebSocket(wsUrl);
+
+    socket.onopen = () => {
+        statusEl.innerText = "Joining session...";
+        socket.send(JSON.stringify({ type: "JOIN_MOBILE", sessionId }));
+    };
+
+    socket.onerror = () => {
+        statusEl.innerText = "Connection error ❌";
+    };
+
+    socket.onclose = () => {
+        statusEl.innerText = "Connection lost ❌";
+    };
+
+    socket.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        if (data.type === "JOIN_SUCCESS") {
+            statusEl.innerText = "Mobile Connected ✅";
+            startCamera();
+        }
+    };
+
+    // ---------------------------
+    // Detection Variables
+    // ---------------------------
+    let faceVisible = false;
+    let leftHandVisible = false;
+    let rightHandVisible = false;
+
+    let faceViolationTime = 0;
+    let handViolationTime = 0;
+
+    let faceDetection;
+    let pose;
+
+    // ------------------
+    // Violation Message
+    // ------------------
+
+    const violationMessageEl = document.getElementById("violationMessage");
+
+    setInterval(() => {
+
+        const violations = [];
+
+        // ---------------------------
+        // Face Check
+        // ---------------------------
+        if (!faceVisible) {
+            faceViolationTime++;
+            violations.push("Face not visible");
+        } else {
+            faceViolationTime = 0;
         }
 
-        // WebSocket setup
-        const pathParts = window.location.pathname.split("/");
-        const sessionId = pathParts[pathParts.length - 1];
-        const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-        const wsUrl = wsProtocol + "//" + window.location.host;
+        // ---------------------------
+        // Hand Check
+        // ---------------------------
+        const handsVisible = leftHandVisible || rightHandVisible;
 
-        statusEl.innerText = "Connecting to secure session...";
-        const socket = new WebSocket(wsUrl);
-
-        socket.onopen = () => {
-            statusEl.innerText = "Joining session...";
-            socket.send(JSON.stringify({ type: "JOIN_MOBILE", sessionId }));
-        };
-
-        socket.onerror = (err) => {
-            statusEl.innerText = "Connection error ❌";
-            console.error("WS Error:", err);
-        };
-
-        socket.onclose = () => {
-            statusEl.innerText = "Connection lost ❌";
-        };
-
-        socket.onmessage = (event) => {
-            const data = JSON.parse(event.data);
-            if (data.type === "JOIN_SUCCESS") {
-                statusEl.innerText = "Mobile Connected ✅";
-                startCamera(); // start immediately in portrait
-            }
-        };
-
-        // 🔥 Start front camera
-        async function startCamera() {
-            try {
-                const stream = await navigator.mediaDevices.getUserMedia({
-                    video: { facingMode: "user" },
-                    audio: false
-                });
-                videoEl.srcObject = stream;
-                initFaceDetection();
-                videoEl.style.display = "block";
-            } catch (err) {
-                console.error("Camera error:", err);
-                statusEl.innerText = "Unable to access camera ❌";
-            }
+        if (!handsVisible) {
+            handViolationTime++;
+            violations.push("Both hands not visible");
+        } else {
+            handViolationTime = 0;
         }
 
-        let faceVisible = false;
-        let violationTime = 0;
+        // ---------------------------
+        // UI Update
+        // ---------------------------
+        if (violations.length > 0) {
+            overlay.style.borderColor = "#ef4444";
+            violationMessageEl.innerHTML = violations.join("<br>");
+            violationMessageEl.style.display = "block";
+        } else {
+            overlay.style.borderColor = "#22c55e";
+            violationMessageEl.style.display = "none";
+        }
 
-        function initFaceDetection() {
-            const faceDetection = new FaceDetection({
-                locateFile: (file) =>
-                    `https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/${file}`,
-            });
+        // ---------------------------
+        // Send Socket Events
+        // ---------------------------
+        if (faceViolationTime > 5) {
+            socket.send(JSON.stringify({
+                type: "FRAME_VIOLATION",
+                sessionId
+            }));
+            faceViolationTime = 0;
+        }
 
-            faceDetection.setOptions({
-                model: "short",
-                minDetectionConfidence: 0.6,
-            });
+        if (handViolationTime > 5) {
+            socket.send(JSON.stringify({
+                type: "HAND_VIOLATION",
+                sessionId
+            }));
+            handViolationTime = 0;
+        }
 
-            faceDetection.onResults((results) => {
-                if (results.detections.length === 0) {
-                    faceVisible = false;
-                } else {
-                    faceVisible = true;
-                }
-            });
+    }, 1000);
 
-            const camera = new Camera(videoEl, {
-                onFrame: async () => {
-                    await faceDetection.send({ image: videoEl });
+
+    // ---------------------------
+    // Start Camera (Single Instance)
+    // ---------------------------
+    async function startCamera() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+                video: { 
+                    facingMode: "user",
+                    width: 480,     // lower resolution for better mobile performance
+                    height: 360
                 },
-                width: 640,
-                height: 480,
+                audio: false
             });
 
-            camera.start();
+            videoEl.srcObject = stream;
+            videoEl.style.display = "block";
+
+            initializeModels();
+
+        } catch (err) {
+            console.error("Camera error:", err);
+            statusEl.innerText = "Unable to access camera ❌";
+        }
+    }
+
+    // ---------------------------
+    // Initialize Face + Pose Models
+    // ---------------------------
+    function initializeModels() {
+
+        // Face Detection
+        faceDetection = new FaceDetection({
+            locateFile: (file) =>
+                `https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/${file}`,
+        });
+
+        faceDetection.setOptions({
+            model: "short",
+            minDetectionConfidence: 0.6,
+        });
+
+        faceDetection.onResults((results) => {
+            faceVisible = results.detections && results.detections.length > 0;
+        });
+
+        // Pose Detection
+        pose = new Pose({
+            locateFile: (file) =>
+                `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`,
+        });
+
+        pose.setOptions({
+            modelComplexity: 0,  // lower complexity for mobile
+            smoothLandmarks: true,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5,
+        });
+
+        pose.onResults((results) => {
+            if (!results.poseLandmarks) {
+                leftHandVisible = false;
+                rightHandVisible = false;
+                return;
+            }
+
+            const landmarks = results.poseLandmarks;
+            const leftWrist = landmarks[15];
+            const rightWrist = landmarks[16];
+
+            leftHandVisible = leftWrist.visibility > 0.5;
+            rightHandVisible = rightWrist.visibility > 0.5;
+        });
+
+        // 🔥 SINGLE CAMERA INSTANCE
+        const camera = new Camera(videoEl, {
+            onFrame: async () => {
+                await faceDetection.send({ image: videoEl });
+                await pose.send({ image: videoEl });
+            },
+            width: 480,
+            height: 360,
+        });
+
+        camera.start();
+    }
+
+    // ---------------------------
+    // Face Violation Check
+    // ---------------------------
+    setInterval(() => {
+        if (!faceVisible) {
+            faceViolationTime++;
+            currentViolation = "FACE";
+        } else {
+            faceViolationTime = 0;
+            if (currentViolation === "FACE") currentViolation = null;
         }
 
-        setInterval(() => {
-            const overlay = document.getElementById("frameOverlay");
-
-            if (!faceVisible) {
-                violationTime++;
-                overlay.style.borderColor = "#ef4444"; // red
-            } else {
-                violationTime = 0;
-                overlay.style.borderColor = "#22c55e"; // green
-            }
-
-            if (violationTime > 5) {
-                socket.send(JSON.stringify({
-                    type: "FRAME_VIOLATION",
-                    sessionId
-                }));
-                violationTime = 0;
-            }
-
-        }, 1000);
-
-
-
-        // Optional: show rotate message if user rotates to landscape
-        function handleOrientationChange() {
-            if (window.innerWidth > window.innerHeight) {
-                rotateMsgEl.style.display = "block";
-            } else {
-                rotateMsgEl.style.display = "none";
-            }
+        if (faceViolationTime > 5) {
+            socket.send(JSON.stringify({
+                type: "FRAME_VIOLATION",
+                sessionId
+            }));
+            faceViolationTime = 0;
         }
 
-        window.addEventListener("resize", handleOrientationChange);
-        window.addEventListener("orientationchange", handleOrientationChange);
-    });
-  </script>
+        updateOverlayStatus();
+    }, 1000);
+
+
+    // ---------------------------
+    // Hand Violation Check
+    // ---------------------------
+    setInterval(() => {
+        const handsVisible = leftHandVisible || rightHandVisible;
+
+        if (!handsVisible) {
+            handViolationTime++;
+            currentViolation = "HAND";
+        } else {
+            handViolationTime = 0;
+            if (currentViolation === "HAND") currentViolation = null;
+        }
+
+        if (handViolationTime > 5) {
+            socket.send(JSON.stringify({
+                type: "HAND_VIOLATION",
+                sessionId
+            }));
+            handViolationTime = 0;
+        }
+
+        updateOverlayStatus();
+    }, 1000);
+
+
+    // ---------------------------
+    // Orientation Check
+    // ---------------------------
+    function handleOrientationChange() {
+        if (window.innerWidth > window.innerHeight) {
+            rotateMsgEl.style.display = "block";
+        } else {
+            rotateMsgEl.style.display = "none";
+        }
+    }
+
+    window.addEventListener("resize", handleOrientationChange);
+    window.addEventListener("orientationchange", handleOrientationChange);
+});
+</script>
+
 </body>
 </html>
