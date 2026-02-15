@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Mobile Proctor Connected</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body {
+      font-family: sans-serif;
+      text-align: center;
+      padding: 1rem;
+      margin: 0;
+      background: #f9f9f9;
+    }
+
+    video {
+      margin-top: 1rem;
+      border-radius: 8px;
+      width: 100%;       /* full width of screen */
+      height: auto;      /* maintain aspect ratio */
+      object-fit: contain;/* no cropping */
+      transform: scaleX(-1); /* mirror for user */
+      display: none;     /* hidden until connected */
+      box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+    }
+
+    #rotateMsg {
+      color: #de1c1c;
+      font-weight: bold;
+      margin-top: 1rem;
+      display: none;
+      font-size: 0.9rem;
+    }
+
+    #instructionOverlay {
+      margin-top: 0.5rem;
+      color: #374151;
+      font-size: 0.9rem;
+    }
+    #cameraContainer {
+     position: relative;
+    margin-top: 1rem;
+}
+
+#frameOverlay {
+  position: absolute;
+  top: 5%;
+  left: 5%;
+  width: 90%;
+  height: 90%;
+  border: 4px solid #22c55e;
+  border-radius: 8px;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+  </style>
+</head>
+<body>
+  <h2>Connecting to exam session...</h2>
+  <p id="status">Please wait...</p>
+  <p id="rotateMsg">Rotate your device for better camera view (optional).</p>
+  <p id="instructionOverlay">📌 Place your phone on a stand 1–2 ft away so your face and laptop screen are fully visible.</p>
+
+<div id="cameraContainer" style="position:relative;">
+    <video id="cameraFeed" autoplay playsinline></video>
+
+    <div id="frameOverlay"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/face_detection.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+
+  <script>
+    document.addEventListener("DOMContentLoaded", () => {
+        const statusEl = document.getElementById("status");
+        const headingEl = document.querySelector("h2");
+        const videoEl = document.getElementById("cameraFeed");
+        const rotateMsgEl = document.getElementById("rotateMsg");
+
+        // Mobile detection
+        const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+        if (!isMobile) {
+            headingEl.innerText = "Mobile Device Required";
+            statusEl.innerText = "Please open this link on a mobile phone to continue.";
+            videoEl.style.display = "none";
+            rotateMsgEl.style.display = "none";
+            return;
+        }
+
+        // WebSocket setup
+        const pathParts = window.location.pathname.split("/");
+        const sessionId = pathParts[pathParts.length - 1];
+        const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const wsUrl = wsProtocol + "//" + window.location.host;
+
+        statusEl.innerText = "Connecting to secure session...";
+        const socket = new WebSocket(wsUrl);
+
+        socket.onopen = () => {
+            statusEl.innerText = "Joining session...";
+            socket.send(JSON.stringify({ type: "JOIN_MOBILE", sessionId }));
+        };
+
+        socket.onerror = (err) => {
+            statusEl.innerText = "Connection error ❌";
+            console.error("WS Error:", err);
+        };
+
+        socket.onclose = () => {
+            statusEl.innerText = "Connection lost ❌";
+        };
+
+        socket.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+            if (data.type === "JOIN_SUCCESS") {
+                statusEl.innerText = "Mobile Connected ✅";
+                startCamera(); // start immediately in portrait
+            }
+        };
+
+        // 🔥 Start front camera
+        async function startCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: "user" },
+                    audio: false
+                });
+                videoEl.srcObject = stream;
+                initFaceDetection();
+                videoEl.style.display = "block";
+            } catch (err) {
+                console.error("Camera error:", err);
+                statusEl.innerText = "Unable to access camera ❌";
+            }
+        }
+
+        let faceVisible = false;
+        let violationTime = 0;
+
+        function initFaceDetection() {
+            const faceDetection = new FaceDetection({
+                locateFile: (file) =>
+                    `https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/${file}`,
+            });
+
+            faceDetection.setOptions({
+                model: "short",
+                minDetectionConfidence: 0.6,
+            });
+
+            faceDetection.onResults((results) => {
+                if (results.detections.length === 0) {
+                    faceVisible = false;
+                } else {
+                    faceVisible = true;
+                }
+            });
+
+            const camera = new Camera(videoEl, {
+                onFrame: async () => {
+                    await faceDetection.send({ image: videoEl });
+                },
+                width: 640,
+                height: 480,
+            });
+
+            camera.start();
+        }
+
+        setInterval(() => {
+            const overlay = document.getElementById("frameOverlay");
+
+            if (!faceVisible) {
+                violationTime++;
+                overlay.style.borderColor = "#ef4444"; // red
+            } else {
+                violationTime = 0;
+                overlay.style.borderColor = "#22c55e"; // green
+            }
+
+            if (violationTime > 5) {
+                socket.send(JSON.stringify({
+                    type: "FRAME_VIOLATION",
+                    sessionId
+                }));
+                violationTime = 0;
+            }
+
+        }, 1000);
+
+
+
+        // Optional: show rotate message if user rotates to landscape
+        function handleOrientationChange() {
+            if (window.innerWidth > window.innerHeight) {
+                rotateMsgEl.style.display = "block";
+            } else {
+                rotateMsgEl.style.display = "none";
+            }
+        }
+
+        window.addEventListener("resize", handleOrientationChange);
+        window.addEventListener("orientationchange", handleOrientationChange);
+    });
+  </script>
+</body>
+</html>
